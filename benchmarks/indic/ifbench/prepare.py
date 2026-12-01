@@ -30,7 +30,7 @@ BENCHMARK_DIR = Path(__file__).parent
 OUTPUT_FPATH = BENCHMARK_DIR / "data/indic_ifbench_benchmark.jsonl"
 SOURCE_ID = "ai4bharat/IndicIFBench"
 # Public Hugging Face dataset commit, not a credential.
-SOURCE_REVISION = "b63ff626eaa368fd0eaa8bfabe751f69080f705a"  # pragma: allowlist secret
+SOURCE_REVISION = "f142c717903b3dd98773a53244b3638e5244044a"  # pragma: allowlist secret
 
 
 def _source_file(language: str, dataset_dir: str | None, revision: str) -> tuple[Path, str]:
