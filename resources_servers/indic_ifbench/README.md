@@ -2,8 +2,10 @@
 
 NeMo Gym evaluator for [IndicIFBench](https://huggingface.co/datasets/ai4bharat/IndicIFBench), IFBench translated into
 Indian languages and verified by native speakers. It supports the 14 languages of the release,
-`as bn gu hi kn ml mr ne or pa sa ta te ur`; the aliases `ka`, `mar` and `mal` resolve to `kn`, `mr` and `ml`. The
-benchmark is [indic/ifbench](../../benchmarks/indic/ifbench/README.md). No model judge is used.
+`as bn gu hi kn ml mr ne or pa sa ta te ur`; the aliases `ka`, `mar` and `mal` resolve to `kn`, `mr` and `ml`. Each
+language also has a romanized variant `<lang>_roman` (`hi_roman`, ...; aliases `ka_roman`, `mar_roman`, `mal_roman`):
+the same rows with the prompt transliterated into Latin script. The benchmark is
+[indic/ifbench](../../benchmarks/indic/ifbench/README.md). No model judge is used.
 
 ## Contract and scoring
 
@@ -47,6 +49,15 @@ listed in the [language audit](language-audit.md). The main ones:
   layout (inherent vowel, virama); Urdu counts written vowels only.
 - **Rows that ask for the answer in another language** carry `response_language:en` or `:ru`, which checks the
   answer's language with langdetect; the row's other instructions are then checked with that language's rules.
+- **Romanized languages** (`data/languages/<lang>_roman/`) use Latin-script rules: sentences end with `. ! ? …` and
+  also a typed danda (`।`, `|`); letters are a-z read without case or diacritics (vowels a e i o u, a consonant
+  cluster is two adjacent consonant letters, syllables are vowel groups). Since romanized spelling is not
+  standardized, words and expected strings (keywords, word lists, names, options, fixed strings, first/last words)
+  are compared after lowercasing, removing Latin diacritics and collapsing doubled vowels (`Bhaarat` = `Bhārat` =
+  `bharat`, `Neela` = `nila`); character, letter and word counts use the text as written. In ta/ml/te/kn a keyword
+  also matches with a suffix when its stem (the keyword minus its final vowels and consonants) keeps at least 6
+  letters. The transliterated word lists, these rules and the romanized prompts are not yet reviewed by native
+  speakers (conventions R1-R5 in the language audit). The native languages are checked exactly as before.
 
 ## Tests
 
@@ -57,6 +68,8 @@ pytest resources_servers/indic_ifbench tests/unit_tests/test_indic_ifbench.py
 
 `tests/test_evaluation.py` covers every checker, strict/loose scoring and the task contract;
 `tests/test_language_rules.py` covers each language's sentence marks and punctuation and the per-language cases;
-`tests/test_app.py` covers HTTP verification, masked failures and metrics. `evaluation.py` sets up IFBench on import
+`tests/test_romanized.py` covers the romanized languages and, with `INDIC_IFBENCH_DATASET_DIR` set to a local copy of
+the release, validates and scores every released romanized row; `tests/test_app.py` covers HTTP verification, masked
+failures and metrics. `evaluation.py` sets up IFBench on import
 and puts it first on `sys.path`, because the English server's folder `resources_servers/ifbench` would otherwise shadow
 the upstream `ifbench` package.

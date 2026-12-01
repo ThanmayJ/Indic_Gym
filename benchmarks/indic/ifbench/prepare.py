@@ -4,7 +4,8 @@
 
 By default the human-verified release ai4bharat/IndicIFBench is downloaded at a pinned commit. Languages differ in
 size: prompts that native speakers marked incorrect without a usable correction were removed, so compare languages on
-their shared `source_key`s.
+their shared `source_key`s. The default selection is the fourteen languages in their own scripts; the romanized
+variants (`hi_roman`, ...; the group name `roman` selects all fourteen) are prepared only when selected.
 """
 
 import argparse
@@ -16,14 +17,20 @@ from pathlib import Path
 
 from huggingface_hub import hf_hub_download
 
-from resources_servers.indic_ifbench.task_data import EVALUATOR_VERSION, LANGUAGES, TaskData, normalize_language
+from resources_servers.indic_ifbench.task_data import (
+    ALL_LANGUAGES,
+    EVALUATOR_VERSION,
+    LANGUAGES,
+    TaskData,
+    expand_languages,
+)
 
 
 BENCHMARK_DIR = Path(__file__).parent
 OUTPUT_FPATH = BENCHMARK_DIR / "data/indic_ifbench_benchmark.jsonl"
 SOURCE_ID = "ai4bharat/IndicIFBench"
 # Public Hugging Face dataset commit, not a credential.
-SOURCE_REVISION = "59802346c7b85fabcd1356a472187cdea78ae645"  # pragma: allowlist secret
+SOURCE_REVISION = "b63ff626eaa368fd0eaa8bfabe751f69080f705a"  # pragma: allowlist secret
 
 
 def _source_file(language: str, dataset_dir: str | None, revision: str) -> tuple[Path, str]:
@@ -52,11 +59,12 @@ def prepare(
     """Validate all selected languages before writing tasks and source checksums.
 
     The source calls these files train.jsonl; they are evaluation tasks here. Rows with
-    verification "not_reviewed" (languages outside the human review) are rejected.
+    verification "not_reviewed" (languages outside the human review) are rejected. `languages` takes language codes,
+    aliases and the group names native, roman and all.
     """
     if isinstance(languages, str) or not languages:
         raise ValueError("languages must be a nonempty sequence of language codes")
-    languages = [normalize_language(language) for language in languages]
+    languages = expand_languages(languages)
     if len(set(languages)) != len(languages):
         raise ValueError("Duplicate language selection (including aliases)")
     rows = []
@@ -80,7 +88,7 @@ def prepare(
             if verification not in {"verified", "corrected"}:
                 raise ValueError(f"{source}:{line_number}: row is not human-verified ({verification!r})")
             task = TaskData(
-                id=LANGUAGES.index(language) * 1_000_000 + int(key),
+                id=ALL_LANGUAGES.index(language) * 1_000_000 + int(key),
                 language=language,
                 prompt=entry["prompt"],
                 instruction_id_list=entry["instruction_id_list"],
@@ -116,6 +124,8 @@ if __name__ == "__main__":
         "--dataset-dir", help="local copy of the release (default: download ai4bharat/IndicIFBench from Hugging Face)"
     )
     parser.add_argument("--revision", default=SOURCE_REVISION, help="Hugging Face commit to download")
-    parser.add_argument("--languages", nargs="+", default=LANGUAGES)
+    parser.add_argument(
+        "--languages", nargs="+", default=LANGUAGES, help="language codes, aliases, or the groups native, roman, all"
+    )
     parser.add_argument("--output-fpath")
     prepare(**vars(parser.parse_args()))

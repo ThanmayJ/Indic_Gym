@@ -6,7 +6,10 @@
                   resources.json (pronouns, conjunctions, stop words, translated fixed strings)
   Text            Unicode-aware word and sentence splitting, punctuation, keywords, characters
   Script rules    alphabet, vowels, consonant clusters and syllables: Brahmic scripts by their Unicode block layout,
-                  Perso-Arabic (Urdu, Kashmiri), Meetei Mayek (Manipuri) and Ol Chiki (Santali)
+                  Perso-Arabic (Urdu, Kashmiri), Meetei Mayek (Manipuri), Ol Chiki (Santali) and Latin (the
+                  romanized languages <lang>_roman)
+  Matching        romanized languages compare words and expected strings in a spelling-tolerant match form
+                  (match_form); every other language compares them as they are
 
 The conventions are listed in language-audit.md.
 """
@@ -31,8 +34,19 @@ def available():
 
 
 def dataset_languages():
-    """The 22 languages of the dataset (configs without `"auxiliary": true`)."""
-    return [lang for lang in available() if not config(lang).get("auxiliary")]
+    """The 22 languages of the dataset in their own scripts (configs without `"auxiliary": true` or
+    `"romanized_from"`)."""
+    return [lang for lang in available() if not config(lang).get("auxiliary") and not is_romanized(lang)]
+
+
+def romanized_languages():
+    """The romanized variants <lang>_roman (configs with `"romanized_from"`)."""
+    return [lang for lang in available() if is_romanized(lang)]
+
+
+def is_romanized(lang):
+    """True for a romanized (Latin-script) variant of a dataset language, e.g. hi_roman."""
+    return bool(config(lang).get("romanized_from"))
 
 
 @functools.lru_cache(maxsize=None)
@@ -198,27 +212,92 @@ def word_pattern(word):
     return regex.compile(_NOT_WORD_BEFORE + regex.escape(word) + _NOT_WORD_AFTER, regex.IGNORECASE)
 
 
+# Latin letters without a canonical decomposition, mapped to their base letter (ā, ṣ, ḥ ... decompose by themselves).
+_LATIN_BASE = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ħ": "h", "Ħ": "H", "ı": "i"})
+
+
+_DOUBLED_VOWEL = regex.compile(r"([aeiou])\1+")
+
+
+def strip_latin_diacritics(text):
+    """Removes the diacritics of Latin letters (ā -> a, ṣ -> s); marks on any other letter (vowel signs, virama, nukta
+    of Indic scripts) are kept, so native-script text is unchanged."""
+    out, latin_base = [], False
+    for ch in unicodedata.normalize("NFD", text.translate(_LATIN_BASE)):
+        if unicodedata.combining(ch):
+            if latin_base:
+                continue
+        else:
+            latin_base = "LATIN" in unicodedata.name(ch, "")
+        out.append(ch)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def match_form(text, lang):
+    """The form in which words and expected strings are compared (keywords, word lists, person names, options, fixed
+    strings, first/last words). Romanized languages (decision R2): lowercase, Latin diacritics removed (ā -> a), and
+    doubled vowels collapsed (aa -> a, ee / ii -> i, oo / uu -> u), so that unstandardized spellings such as Bhaarat /
+    Bharat / Bhārat or Neela / Nila match. Native-script characters are unaffected. Every other language: unchanged
+    (callers keep their own case handling)."""
+    if not is_romanized(lang):
+        return text
+    text = strip_latin_diacritics(text).lower()
+    return _DOUBLED_VOWEL.sub(r"\1", text.replace("ee", "i").replace("oo", "u"))
+
+
 MIN_KEYWORD_STEM = 4  # characters (code points); shorter stems would match unrelated words (decision D1)
 
 
+# Romanized keywords (decision R3): the stem drops the keyword's final vowels and then the consonants before them (the
+# last syllable: puthagam -> puthaga, vilakku -> vila) and must keep at least this many letters of the match form.
+# Latin spelling writes the inherent vowel and loses vowel length in the match form, so 5 letters already let
+# kathavu (door) match kathai (story) and thalam (rhythm) match thalai (head); 6 avoids that on the dataset prompts.
+MIN_ROMAN_KEYWORD_STEM = 6
+
+
+def _keyword_stem(keyword, lang):
+    """The stem a suffixed keyword must start with, or "" when the keyword must match exactly (decisions D1, R3)."""
+    if not config(lang).get("keyword_stem_matching"):
+        return ""
+    if is_romanized(lang):
+        if not regex.fullmatch(r"[a-z]+", keyword):
+            return ""
+        stem = regex.sub(r"[b-df-hj-np-tv-z]*$", "", keyword.rstrip("aeiou"))
+        return stem if len(stem) >= MIN_ROMAN_KEYWORD_STEM else ""
+    units = graphemes(keyword)
+    stem = keyword[: len(keyword) - len(units[-1])] if len(units) > 1 else ""
+    return stem if len(stem) >= MIN_KEYWORD_STEM else ""
+
+
 def keyword_pattern(keyword, lang):
-    """Regex for a keyword occurrence. In languages with `keyword_stem_matching` (ta, ml, te, kn; decision D1) the keyword's
-    last letter unit may change and a suffix may follow (புத்தகம் matches புத்தகத்தை), provided the remaining stem has at least
-    MIN_KEYWORD_STEM characters; otherwise, and in every other language, the keyword must occur as a whole word."""
-    keyword = keyword.strip()
-    if config(lang).get("keyword_stem_matching"):
-        units = graphemes(keyword)
-        stem = keyword[: len(keyword) - len(units[-1])] if len(units) > 1 else ""
-        if len(stem) >= MIN_KEYWORD_STEM:
-            return regex.compile(
-                _NOT_WORD_BEFORE + regex.escape(stem) + r"[\p{L}\p{M}‌‍]*" + _NOT_WORD_AFTER, regex.IGNORECASE
-            )
+    """Regex for a keyword occurrence, to be searched in `match_form(text, lang)`. In languages with
+    `keyword_stem_matching` (ta, ml, te, kn; decision D1) the keyword's last letter unit may change and a suffix may
+    follow (புத்தகம் matches புத்தகத்தை), provided the remaining stem has at least MIN_KEYWORD_STEM characters; in their
+    romanized variants (decision R3) the keyword's final vowels and consonants may change (puthagam matches
+    puthagathai), provided the stem keeps MIN_ROMAN_KEYWORD_STEM letters. Otherwise, and in every other language, the
+    keyword must occur as a whole word."""
+    keyword = match_form(keyword.strip(), lang)
+    stem = _keyword_stem(keyword, lang)
+    if stem:
+        return regex.compile(
+            _NOT_WORD_BEFORE + regex.escape(stem) + r"[\p{L}\p{M}‌‍]*" + _NOT_WORD_AFTER, regex.IGNORECASE
+        )
     return word_pattern(keyword)
 
 
 def is_keyword(word, keyword, lang):
     """True if the single word `word` is an occurrence of `keyword` (same rule as keyword_pattern)."""
-    return keyword_pattern(keyword, lang).fullmatch(word) is not None
+    return keyword_pattern(keyword, lang).fullmatch(match_form(word, lang)) is not None
+
+
+def respell_word(text, word, lang):
+    """Romanized languages: every word of `text` with the same match form as the single word `word` is rewritten as
+    `word` (PRASHNA, Prashnaa -> Prashna), leaving the rest of the text, and so its lengths, as it is. Other languages:
+    `text` unchanged."""
+    if not is_romanized(lang):
+        return text
+    target = match_form(word, lang)
+    return WORD_RE.sub(lambda m: word if match_form(m.group(0), lang) == target else m.group(0), text)
 
 
 def characters(text):
@@ -408,7 +487,7 @@ def _rules(lang):
         raise ValueError(f"no script rules for '{lang}' (script is null in its config)")
     if s in BLOCKS:
         return _BRAHMIC
-    return {"perso_arabic": _PERSO_ARABIC, "meetei_mayek": _MEETEI, "ol_chiki": _OL_CHIKI}[s]
+    return {"perso_arabic": _PERSO_ARABIC, "meetei_mayek": _MEETEI, "ol_chiki": _OL_CHIKI, "latin": _LATIN}[s]
 
 
 def alphabet_sequence(lang):
@@ -421,8 +500,9 @@ def alphabet_ends(lang):
 
 
 def initial(word):
-    """First letter of a word for the alphabet rule: canonical decomposition, so क़ counts as क and آ as ا."""
-    return unicodedata.normalize("NFD", word)[0]
+    """First letter of a word for the alphabet rule: canonical decomposition, so क़ counts as क, آ as ا and Ā as a
+    (lowercased; the other scripts have no case)."""
+    return unicodedata.normalize("NFD", word)[0].lower()
 
 
 def vowel_types(word, lang):
@@ -585,4 +665,40 @@ class _OlChiki:
         return sum(1 for ch in word if ch in _OC_VOWELS)
 
 
-_BRAHMIC, _PERSO_ARABIC, _MEETEI, _OL_CHIKI = _Brahmic, _PersoArabic, _Meetei, _OlChiki
+# ---------------------------------------------------------------- Latin (romanized languages, decision R4)
+_LATIN_VOWELS = frozenset("aeiou")
+
+
+_LATIN_CONSONANTS = frozenset("bcdfghjklmnpqrstvwxyz")  # as upstream IFBench's English consonant-cluster check
+
+
+class _Latin:
+    """Romanized languages: the 26 letters a-z, read without case or diacritics (ā is the vowel a, ṣ the consonant
+    s). Vowels a e i o u; a cluster is two consonant letters written next to each other; syllables are vowel groups."""
+
+    @staticmethod
+    def alphabet_sequence(lang):
+        return list(string.ascii_lowercase)
+
+    @staticmethod
+    def _letters(word):
+        return strip_latin_diacritics(word).lower()
+
+    @classmethod
+    def vowel_types(cls, word, lang):
+        return {ch for ch in cls._letters(word) if ch in _LATIN_VOWELS}
+
+    @classmethod
+    def has_consonant_cluster(cls, word, lang):
+        letters = cls._letters(word)
+        return any(a in _LATIN_CONSONANTS and b in _LATIN_CONSONANTS for a, b in zip(letters, letters[1:]))
+
+    @classmethod
+    def count_syllables(cls, word, lang):
+        """Vowel groups (bhaarat = 2, kya = 1); a word with letters but no vowel counts 1, as in C12."""
+        letters = cls._letters(word)
+        n = len(regex.findall(r"[aeiou]+", letters))
+        return n if n else (1 if any(ch in _LATIN_CONSONANTS for ch in letters) else 0)
+
+
+_BRAHMIC, _PERSO_ARABIC, _MEETEI, _OL_CHIKI, _LATIN = _Brahmic, _PersoArabic, _Meetei, _OlChiki, _Latin

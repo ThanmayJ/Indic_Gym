@@ -3,15 +3,22 @@
 """Validated task contract for the Indic IFBench resources server."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
-# New languages are appended so that existing task ids (language index * 1e6 + key) stay stable.
+# The default selection: the languages in their own scripts. New languages are appended so that existing task ids
+# (index in ALL_LANGUAGES * 1e6 + key) stay stable.
 LANGUAGES = ("bn", "gu", "hi", "kn", "mr", "ml", "ne", "or", "pa", "ta", "te", "ur", "as", "sa")
+# The same rows with the prompt transliterated into Latin script (dataset configs <lang>_roman); selected explicitly.
+ROMANIZED_LANGUAGES = tuple(f"{language}_roman" for language in LANGUAGES)
+ALL_LANGUAGES = LANGUAGES + ROMANIZED_LANGUAGES
 ALIASES = {"ka": "kn", "mar": "mr", "mal": "ml"}
+ALIASES |= {f"{alias}_roman": f"{code}_roman" for alias, code in ALIASES.items()}
+# Names that select several languages at once in benchmark preparation.
+LANGUAGE_GROUPS = {"native": LANGUAGES, "roman": ROMANIZED_LANGUAGES, "all": ALL_LANGUAGES}
 # v3: IFBench checkers adapted per language (evaluation.py), letters counted as single Unicode characters.
 EVALUATOR_VERSION = "indic-ifbench-v3"
 
@@ -19,9 +26,16 @@ EVALUATOR_VERSION = "indic-ifbench-v3"
 def normalize_language(language: str) -> str:
     """Resolve the requested language aliases to dataset directory codes."""
     language = ALIASES.get(language, language)
-    if language not in LANGUAGES:
-        raise ValueError(f"Unsupported Indic IFBench language {language!r}; expected {LANGUAGES} or {tuple(ALIASES)}")
+    if language not in ALL_LANGUAGES:
+        raise ValueError(
+            f"Unsupported Indic IFBench language {language!r}; expected {ALL_LANGUAGES} or {tuple(ALIASES)}"
+        )
     return language
+
+
+def expand_languages(selection: Sequence[str]) -> list[str]:
+    """Dataset codes for a selection of language codes, aliases and group names (native, roman, all)."""
+    return [code for item in selection for code in LANGUAGE_GROUPS.get(item) or (normalize_language(item),)]
 
 
 # An explicit contract prevents missing arguments from silently selecting random

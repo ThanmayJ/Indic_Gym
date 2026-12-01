@@ -37,6 +37,9 @@ so cite them when reporting results.
 
 "Rows" = how many dataset rows (all 22 languages together) use the instruction.
 
+The romanized variants (`<lang>_roman`) add conventions R1-R5, listed in [Part 4](#part-4-romanized-languages-pending-review);
+they are not yet reviewed.
+
 Try a check yourself (from `ifbench_translation_scripts/`):
 `python -c "from resources_servers.indic_ifbench.tests.test_evaluation import check; print(check('sentence:keyword', 'text here', {'word': 'x', 'N': 1}, lang='ta'))"`
 
@@ -247,3 +250,48 @@ These depend on how models actually write in each language; decide them once the
 - **indic-nlp-library variant:** a version that does all text processing with indic-nlp-library is archived in
   an archived variant of the evaluator; what the library does natively and what it leaves off is in
   `D:\ifbench_translation\indic_nlp_library_report.pdf`. The active checkers use their own text processing.
+
+---
+
+# Part 4: romanized languages (pending review)
+
+The release has a romanized variant `<lang>_roman` of each of the 14 languages (`as bn gu hi kn ml mr ne or pa sa ta
+te ur`): the same rows, keys, instructions and `verification`, with the prompt transliterated (not translated) into
+Latin script, and every native-script string in the kwargs (keywords, options, `prompt_to_repeat`, `reference_text`,
+`_lang.fixed`, `_lang.names`) romanized with the same spelling as in the prompt. Each has a language folder
+`data/languages/<lang>_roman/` (`"script": "latin"`, `"romanized_from": "<lang>"`). The native languages are checked
+exactly as before: every romanized rule below is switched on by `romanized_from`, and a comparison of 11,466 native
+evaluations before and after the change gave identical decisions.
+
+**Status:** R1, R2, R4 and R5 implement the user's instructions of 2026-12-01; R3 was chosen as described below. None
+is reviewed by native speakers or checked on real model answers yet. The romanized prompts and word lists are
+themselves unreviewed machine transliterations. `abbreviations_reviewed: false` and `script_rules_reviewed: false` in
+each config and `reviewed: false` in each `resources.json` mark this.
+
+| # | Convention | Instruction |
+|---|---|---|
+| R1 | **Sentences** end with `. ! ? …` and, because models sometimes keep it, the danda: `।` / `॥` end a sentence even without a space (as C7), an ASCII `\|` counts as a danda except in Markdown table rows. Roman Urdu also accepts `۔` and `؟`. Declarative: `. । ॥ \|`; interrogative `?`; exclamatory `!`. Abbreviations: the English list only (`dr`, `mr`, `e.g` ...). | all sentence-based checkers |
+| R2 | **Spelling-tolerant matching.** Romanized spelling is not standardized (Bhaarat / Bharat / Bhārat), so wherever a response is compared with an expected word or string, both sides are compared in a *match form*: lowercased, diacritics removed from Latin letters (ā -> a, ṣ -> s), doubled vowels collapsed (aa -> a, ee / ii -> i, oo / uu -> u). Native-script characters inside the text are unchanged; consonants are not collapsed (pattar ≠ patar), ś becomes s, not sh. Applies to keywords, pronoun / conjunction / stop-word lists, person names, options, fixed strings (output template, repeat sentence, word-reversed answer, capitals, CSV headers, the MCQ question label), first/last-word matches, and the trigrams of ratio:overlap. It does **not** apply to anything that counts or orders characters, letters or words: word lengths, palindromes, character reversal (C9), equal-character sentences (C3), first letters (C1, C5), word repeats and unique-word counts, and the script rules (R4) count the text as written. The upstream copy checks repeat:repeat_change and repeat:repeat_span stay exact (the model copies text it was given). | sentence:keyword, count:keywords_multiple, words:keywords_specific_position, words:words_position, count:pronouns, count:conjunctions, ratio:stop_words, count:person_names, format:options, format:output_template, repeat:repeat_simple, custom:word_reverse, custom:european_capitals_sort, custom:csv_*, custom:mcq_count_length, words:last_first, words:paragraph_last_first, ratio:overlap |
+| R3 | **Keyword suffixes in romanized Tamil, Malayalam, Telugu, Kannada** (the Latin analogue of C8): in the match form, the keyword minus its final vowels and then the consonants before them is the stem (puthagam -> puthaga, badalayisu -> badalayi); a word counts as the keyword when it starts with that stem, provided the stem has at least **6** letters. Shorter keywords, keywords with non-letters, and all other romanized languages match whole words (in the match form). | as C8 |
+| R4 | **Latin script rules:** letters are a-z read without case or diacritics (Ā = a, ṣ = s). Alphabet order a ... z, looping after z (words:alphabet compares the lowercased first letter). Vowels a e i o u (y is a consonant, as in upstream IFBench's English check). A consonant cluster is two consonant letters written next to each other (prashna, mitra). Syllables are vowel groups (bhaarat = 2, aaiye = aai-ye = 2); a word with letters but no vowel counts 1, as in C12. Characters stay single Unicode code points (C1-C3, C9). | words:alphabet, words:vowel, words:consonants, words:odd_even_syllables |
+| R5 | **Word lists** (`resources.json`): the native pronoun, conjunction and stop-word lists transliterated with bodhan-ai/indic-translate (transliteration mode), `reviewed: false`. A few native words became two Latin words (e.g. Marathi `Tyachya pashi`); like the native multi-word entries they never match a single token. | count:pronouns, count:conjunctions, ratio:stop_words |
+
+## R3: how the keyword stem was chosen
+
+C8 drops the last letter unit of a native keyword and requires a stem of 4 code points. Latin spelling has no letter
+units, writes the inherent vowel (மரம் is 2 code points before the last unit, `mara` 4 letters) and, in the match form,
+loses vowel length (தாளம் "rhythm" and தலை "head" both start with `thala`). The rule was tested on the 166 distinct
+keywords of the ta/ml/te/kn rows, against the words of all romanized prompts of the same language:
+
+| Minimum stem | Stem matching used for the same keywords as in native script | Other prompt words matched by a stem |
+|---|---|---|
+| 5 letters | 140 / 166 | 87, including kathavu (door) -> kathai (story), thalam (rhythm) -> thalai (head) |
+| **6 letters** | 137 / 166 | 12, nearly all inflections or derived forms (kiraganam -> kiraganangal, badalayisu -> badalayisuva); one doubtful (pulliyulla "spotted" -> pulliyum) |
+| 7 letters | 125 / 166 | 11 |
+
+6 letters keeps suffix matching for long keywords without the false matches; short and medium keywords (vilakku,
+viraivu, vathil) match exactly, which is stricter than in native script. Per-language suffix lists (D1 option C) would
+again be the better long-term rule.
+
+**Your answer (R1-R5):**
+

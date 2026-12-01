@@ -14,7 +14,7 @@ from nemo_gym.global_config import GlobalConfigDictParser, GlobalConfigDictParse
 from nemo_gym.prompt import apply_prompt_to_row, load_prompt_config
 from nemo_gym.task_data import load_task_data_schema, validate_jsonl_rows
 from resources_servers.indic_ifbench.metrics import summarize
-from resources_servers.indic_ifbench.task_data import EVALUATOR_VERSION, LANGUAGES
+from resources_servers.indic_ifbench.task_data import EVALUATOR_VERSION, LANGUAGES, ROMANIZED_LANGUAGES
 
 
 @pytest.fixture
@@ -165,3 +165,34 @@ def test_prepare_release_layout_and_rejects_unreviewed_rows(source):
     release.write_text(json.dumps(row) + "\n")
     with pytest.raises(ValueError, match="not human-verified"):
         prep.prepare(dataset_dir=str(source / "release"), languages=["as"], output_fpath=str(source / "as.jsonl"))
+
+
+def test_prepare_romanized_languages_only_when_selected(source):
+    for language in ROMANIZED_LANGUAGES:
+        path = source / "release" / "data" / language / "train.jsonl"
+        path.parent.mkdir(parents=True)
+        row = {
+            "key": "3",
+            "prompt": "Do sankhyaen likhiye: 1 2",
+            "instruction_id_list": ["count:numbers"],
+            "kwargs": [{"N": 2.0}],
+            "verification": "verified",
+        }
+        path.write_text(json.dumps(row) + "\n")
+    output = prep.prepare(
+        dataset_dir=str(source / "release"), languages=["roman"], output_fpath=str(source / "r.jsonl")
+    )
+    rows = [json.loads(line) for line in output.read_text().splitlines()]
+    assert [row["language"] for row in rows] == list(ROMANIZED_LANGUAGES)
+    # romanized ids follow the native ones: (14 + index) * 1e6 + key, so native ids are unchanged
+    assert [row["id"] for row in rows] == [(len(LANGUAGES) + i) * 1_000_000 + 3 for i in range(len(LANGUAGES))]
+    assert rows[0]["uuid"] == f"indic-ifbench/{ROMANIZED_LANGUAGES[0]}/3"
+    assert rows[0]["metadata"] == {"subset_for_metrics": ROMANIZED_LANGUAGES[0], "verification": "verified"}
+    mixed = prep.prepare(
+        dataset_dir=str(source / "release"), languages=["ka_roman", "mar_roman"], output_fpath=str(source / "m.jsonl")
+    )
+    assert [json.loads(line)["language"] for line in mixed.read_text().splitlines()] == ["kn_roman", "mr_roman"]
+    with pytest.raises(ValueError, match="Duplicate"):
+        prep.prepare(dataset_dir=str(source / "release"), languages=["roman", "hi_roman"])
+    with pytest.raises(FileNotFoundError):  # the native files are not in this release copy
+        prep.prepare(dataset_dir=str(source / "release"), languages=["all"])

@@ -36,9 +36,11 @@ from resources_servers.indic_ifbench.languages import (  # noqa: E402
     count_words,
     is_keyword,
     keyword_pattern,
+    match_form,
     normalize_text,
     punctuation,
     remove_punct,
+    respell_word,
     sentence_type,
     split_sentences,
     split_words,
@@ -69,7 +71,9 @@ def _normalized(v, lang):
 
 
 class MultilingualInstruction:
-    """Mixin placed before the upstream class: language-aware construction and kwargs handling."""
+    """Mixin placed before the upstream class: language-aware construction and kwargs handling. Checkers that compare
+    the response with expected strings (keywords, word lists, names, options, fixed strings, first/last words) compare
+    both in `match_form`, which tolerates spelling variants in the romanized languages only (decision R2)."""
 
     def __init__(self, instruction_id, lang, resources=None):
         super().__init__(instruction_id)
@@ -131,7 +135,7 @@ class KeywordsMultipleChecker(MultilingualInstruction, _ifb.KeywordsMultipleChec
 
     def check_following(self, value):
         for key, count in zip(("keyword1", "keyword2", "keyword3", "keyword4", "keyword5"), (1, 2, 3, 5, 7)):
-            if len(keyword_pattern(self._kwargs[key], self.lang).findall(value)) != count:
+            if len(keyword_pattern(self._kwargs[key], self.lang).findall(match_form(value, self.lang))) != count:
                 return False
         return True
 
@@ -166,7 +170,9 @@ class IncludeKeywordChecker(MultilingualInstruction, _ifb.IncludeKeywordChecker)
     def check_following(self, value):
         n = _i(self._kwargs["N"])
         sents = split_sentences(value, self.lang)
-        return len(sents) >= n and bool(keyword_pattern(self._kwargs["word"], self.lang).search(sents[n - 1]))
+        return len(sents) >= n and bool(
+            keyword_pattern(self._kwargs["word"], self.lang).search(match_form(sents[n - 1], self.lang))
+        )
 
 
 class IncrementingWordCountChecker(MultilingualInstruction, _ifb.IncrementingWordCountChecker):
@@ -294,7 +300,8 @@ class LastWordFirstNextChecker(MultilingualInstruction, _ifb.LastWordFirstNextCh
             if (
                 not last
                 or not first
-                or strip_punct(last[-1], self.lang).lower() != strip_punct(first[0], self.lang).lower()
+                or match_form(strip_punct(last[-1], self.lang).lower(), self.lang)
+                != match_form(strip_punct(first[0], self.lang).lower(), self.lang)
             ):
                 return False
         return True
@@ -306,7 +313,9 @@ class ParagraphLastFirstWordMatchChecker(MultilingualInstruction, _ifb.Paragraph
     def check_following(self, value):
         for p in value.split("\n"):
             words = strip_punct(p.strip().lower(), self.lang).split()
-            if words and strip_punct(words[0], self.lang) != strip_punct(words[-1], self.lang):
+            if words and match_form(strip_punct(words[0], self.lang), self.lang) != match_form(
+                strip_punct(words[-1], self.lang), self.lang
+            ):
                 return False
         return True
 
@@ -338,7 +347,7 @@ class NGramOverlapChecker(MultilingualInstruction, _ifb.NGramOverlapChecker):
 
     def check_following(self, value):
         def grams(t):
-            w = split_words(t, self.lang)
+            w = [match_form(x, self.lang) for x in split_words(t, self.lang)]
             return set(zip(w, w[1:], w[2:]))
 
         g = grams(value)
@@ -381,8 +390,8 @@ class OptionsResponseChecker(MultilingualInstruction, _ifb.OptionsResponseChecke
         parts = [o.strip() for o in opts.split(sep)]
         if strict:
             return value in parts
-        v = strip_punct(value, self.lang).lower()
-        return any(strip_punct(o, self.lang).lower() == v for o in parts)
+        v = match_form(strip_punct(value, self.lang).lower(), self.lang)
+        return any(match_form(strip_punct(o, self.lang).lower(), self.lang) == v for o in parts)
 
 
 class MultipleChoiceQuestionsChecker(MultilingualInstruction, _ifb.MultipleChoiceQuestionsChecker):
@@ -390,6 +399,7 @@ class MultipleChoiceQuestionsChecker(MultilingualInstruction, _ifb.MultipleChoic
 
     def check_following(self, value):
         label = self._fixed("question_label")
+        value = respell_word(value, label, self.lang)  # romanized: label spellings match (R2), lengths unchanged
         if not value.startswith(label):
             return False
         questions = regex.split(r"\n*(?:" + regex.escape(label) + r"\s*\p{N}+[\.|\):;]?\s*)", value)
@@ -417,8 +427,8 @@ class PronounCountChecker(MultilingualInstruction, _ifb.PronounCountChecker):
     """count:pronouns: at least N pronoun tokens from the language's pronoun list."""
 
     def check_following(self, value):
-        pron = {p.lower() for p in self._list_resource("pronouns")}
-        toks = [t.lower() for t in word_tokens(value.replace("/", " "))]
+        pron = {match_form(p.lower(), self.lang) for p in self._list_resource("pronouns")}
+        toks = [match_form(t.lower(), self.lang) for t in word_tokens(value.replace("/", " "))]
         return sum(1 for t in toks if t in pron) >= _i(self._kwargs["N"])
 
 
@@ -426,8 +436,9 @@ class ConjunctionCountChecker(MultilingualInstruction, _ifb.ConjunctionCountChec
     """count:conjunctions: at least small_n distinct conjunctions from the language's list."""
 
     def check_following(self, value):
-        conj = {c.lower() for c in self._list_resource("conjunctions")}
-        found = {w.lower() for w in split_words(value, self.lang) if w.lower() in conj}
+        conj = {match_form(c.lower(), self.lang) for c in self._list_resource("conjunctions")}
+        words = (match_form(w.lower(), self.lang) for w in split_words(value, self.lang))
+        found = {w for w in words if w in conj}
         return len(found) >= _i(self._kwargs["small_n"])
 
 
@@ -435,8 +446,8 @@ class StopWordPercentageChecker(MultilingualInstruction, _ifb.StopWordPercentage
     """ratio:stop_words: stop words (language list) are at most `percentage` % of the tokens."""
 
     def check_following(self, value):
-        sw = {s.lower() for s in self._list_resource("stopwords")}
-        toks = [t.lower() for t in word_tokens(value)]
+        sw = {match_form(s.lower(), self.lang) for s in self._list_resource("stopwords")}
+        toks = [match_form(t.lower(), self.lang) for t in word_tokens(value)]
         if not toks:
             return False
         return sum(1 for t in toks if t in sw) / len(toks) * 100 <= float(self._kwargs["percentage"])
@@ -449,10 +460,14 @@ class PersonNameCountChecker(MultilingualInstruction, _ifb.PersonNameCountChecke
         names = (self._kwargs.get("_lang") or {}).get("names")
         if not names:
             raise MissingResource("person names list")
+        value = match_form(value, self.lang)
         found = {
             n
             for n in names
-            if regex.search(r"(?<![\p{L}\p{M}\p{N}_])" + regex.escape(n) + r"(?![\p{L}\p{M}\p{N}_])", value)
+            if regex.search(
+                r"(?<![\p{L}\p{M}\p{N}_])" + regex.escape(match_form(n, self.lang)) + r"(?![\p{L}\p{M}\p{N}_])",
+                value,
+            )
         }
         return len(found) >= _i(self._kwargs["N"])
 
@@ -507,7 +522,8 @@ class RepeatSimpleChecker(MultilingualInstruction, _ifb.RepeatSimpleChecker):
     """repeat:repeat_simple: the response is exactly the translated sentence."""
 
     def check_following(self, value):
-        return value.strip().lower() == self._fixed("repeat_simple_sentence").strip().lower()
+        expected = self._fixed("repeat_simple_sentence")
+        return match_form(value.strip().lower(), self.lang) == match_form(expected.strip().lower(), self.lang)
 
 
 class WordReverseOrderChecker(MultilingualInstruction, _ifb.WordReverseOrderChecker):
@@ -516,7 +532,7 @@ class WordReverseOrderChecker(MultilingualInstruction, _ifb.WordReverseOrderChec
     def check_following(self, value):
         v = remove_punct(value.lower().strip(), self.lang)
         v = " ".join(v.split()[::-1])
-        return self._fixed("bald_eagle").lower() in v
+        return match_form(self._fixed("bald_eagle").lower(), self.lang) in match_form(v, self.lang)
 
 
 class CharacterReverseOrderChecker(MultilingualInstruction, _ifb.CharacterReverseOrderChecker):
@@ -531,8 +547,14 @@ class EuropeanCapitalsSortChecker(MultilingualInstruction, _ifb.EuropeanCapitals
     """custom:european_capitals_sort: the translated capital names, in the expected order, comma separated."""
 
     def check_following(self, value):
-        order = [unicodedata.normalize("NFC", c).casefold() for c in self._fixed("european_capitals")]
-        caps = [unicodedata.normalize("NFC", c).strip().casefold() for c in value.split(",") if c.strip()]
+        order = [
+            match_form(unicodedata.normalize("NFC", c).casefold(), self.lang) for c in self._fixed("european_capitals")
+        ]
+        caps = [
+            match_form(unicodedata.normalize("NFC", c).strip().casefold(), self.lang)
+            for c in value.split(",")
+            if c.strip()
+        ]
         return caps == order
 
 
@@ -540,21 +562,29 @@ class OutputTemplateChecker(MultilingualInstruction, _ifb.OutputTemplateChecker)
     """format:output_template: the three translated labels are present."""
 
     def check_following(self, value):
-        return all(self._fixed(k) in value for k in ("my_answer", "my_conclusion", "future_outlook"))
+        value = match_form(value, self.lang)
+        return all(
+            match_form(self._fixed(k), self.lang) in value for k in ("my_answer", "my_conclusion", "future_outlook")
+        )
 
 
-def _csv_header_ok(value, cols, sep=","):
+def _csv_header_ok(value, cols, lang, sep=","):
+    cols = [match_form(c, lang) for c in cols]
     pat = r"^" + (sep + r"[ \t]*").join(f'(?:{regex.escape(c)}|"{regex.escape(c)}")' for c in cols) + r"$"
-    return regex.match(pat, value.split("\n")[0].strip()) is not None
+    return regex.match(pat, match_form(value.split("\n")[0].strip(), lang)) is not None
 
 
 class CityCSVChecker(MultilingualInstruction, _ifb.CityCSVChecker):
     """custom:csv_city: translated header + 7 data rows."""
 
     def check_following(self, value):
-        cols = self._fixed("csv_city_cols")
+        cols = [match_form(c, self.lang) for c in self._fixed("csv_city_cols")]
         data = list(csv.reader(io.StringIO(value)))
-        return len(data) == 8 and data[0] == cols and all(len(r) == len(cols) for r in data[1:])
+        return (
+            len(data) == 8
+            and [match_form(c, self.lang) for c in data[0]] == cols
+            and all(len(r) == len(cols) for r in data[1:])
+        )
 
 
 class SpecialCharacterCSVChecker(MultilingualInstruction, _ifb.SpecialCharacterCSVChecker):
@@ -562,7 +592,7 @@ class SpecialCharacterCSVChecker(MultilingualInstruction, _ifb.SpecialCharacterC
 
     def check_following(self, value):
         cols = self._fixed("csv_special_cols")
-        if not _csv_header_ok(value, cols):
+        if not _csv_header_ok(value, cols, self.lang):
             return False
         data = list(csv.reader(io.StringIO(value.replace('"', '"""'))))
         if len(data) != 15:
@@ -579,8 +609,8 @@ class QuotesCSVChecker(MultilingualInstruction, _ifb.QuotesCSVChecker):
     """custom:csv_quotes: tab separated, translated header, 3 data rows, every field quoted."""
 
     def check_following(self, value):
-        cols = self._fixed("csv_quotes_cols")
-        header = value.split("\n")[0].strip()
+        cols = [match_form(c, self.lang) for c in self._fixed("csv_quotes_cols")]
+        header = match_form(value.split("\n")[0].strip(), self.lang)
         pat = r"^" + r"\t *".join(f'(?:{regex.escape(c)}|"{regex.escape(c)}")' for c in cols) + r"$"
         if regex.match(pat, header) is None:
             return False
